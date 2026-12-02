@@ -2807,10 +2807,28 @@ router.post('/suppression', async (req, res) => {
       return res.status(400).json(errorResponse('ownerId and propertyId are required', 400));
     }
 
+    // Validate ownerId is a positive integer
+    const ownerIdNum = Number(ownerId);
+    if (!Number.isInteger(ownerIdNum) || ownerIdNum <= 0) {
+      return res.status(400).json(errorResponse('ownerId must be a positive integer', 400));
+    }
+
+    // Validate propertyId is a positive integer
+    const propertyIdNum = Number(propertyId);
+    if (!Number.isInteger(propertyIdNum) || propertyIdNum <= 0) {
+      return res.status(400).json(errorResponse('propertyId must be a positive integer', 400));
+    }
+
     // Validate reason
     const validReasons = ['do_not_mail', 'bad_address'];
     if (!validReasons.includes(reason)) {
       return res.status(400).json(errorResponse(`Invalid reason. Must be one of: ${validReasons.join(', ')}`, 400));
+    }
+
+    // Verify owner exists
+    const ownerExists = await db.select({ id: owners.id }).from(owners).where(eq(owners.id, ownerIdNum)).limit(1);
+    if (ownerExists.length === 0) {
+      return res.status(404).json(errorResponse('Owner not found', 404));
     }
 
     // Check if suppression already exists using select instead of query
