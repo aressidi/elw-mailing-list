@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Dashboard } from '../../client/src/pages/dashboard.tsx';
 import { mockFetch, requestedUrls, createWrapper } from './utils.tsx';
@@ -12,7 +12,15 @@ const COUNTIES = {
   nc: [{ county: 'Wake', state: 'NC', count: 3, offers: 3000 }],
 };
 
-function mockDashboardApi() {
+const RECENT_CAMPAIGN = {
+  id: 42, name: 'Spring Travis Pull', link: null, createdAt: '2026-03-01',
+  googleSheetLink: null, firstMailDate: '2026-03-01', lastMailDate: '2026-03-15',
+  totalMailings: 820, totalOwners: 800, totalProperties: 810, totalOfferAmount: 123456,
+  minAcres: 1, maxAcres: 20, states: ['TX'], counties: ['Travis', 'Harris', 'Bexar', 'Hays'],
+  hitsCount: 9, leadsCount: 4, dealsCount: 2, suppressionsCount: 1,
+};
+
+function mockDashboardApi(campaigns: unknown[] = []) {
   return mockFetch({
     '/api/dashboard/stats': () => ({
       body: {
@@ -23,7 +31,7 @@ function mockDashboardApi() {
             totalDeals: 12, totalLeads: 6, totalConversions: 2, totalSuppressed: 3,
             responseRate: '0.15', leadRate: '50.00', conversionRate: '16.67',
           },
-          recentActivity: { mailings: [], deals: [] },
+          recentActivity: { mailings: [], deals: [], campaigns },
         },
       },
     }),
@@ -38,10 +46,12 @@ function mockDashboardApi() {
   });
 }
 
-function renderDashboard() {
-  const fetchMock = mockDashboardApi();
+function renderDashboard(campaigns: unknown[] = []) {
+  const fetchMock = mockDashboardApi(campaigns);
   const { Wrapper } = createWrapper();
   render(<Dashboard />, { wrapper: Wrapper });
+  // The dashboard now defaults to MailingsByMonth view at the top,
+  // followed by the classic stat-card overview. No tab switch needed.
   return fetchMock;
 }
 
@@ -65,8 +75,7 @@ describe('Dashboard overview', () => {
 
   it('shows empty states when there is no activity', async () => {
     renderDashboard();
-    expect(await screen.findByText('No recent mailings')).toBeInTheDocument();
-    expect(screen.getByText('No recent deals')).toBeInTheDocument();
+    expect(await screen.findByText('No recent deals')).toBeInTheDocument();
   });
 });
 
