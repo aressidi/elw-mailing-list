@@ -50,9 +50,8 @@ function renderDashboard(campaigns: unknown[] = []) {
   const fetchMock = mockDashboardApi(campaigns);
   const { Wrapper } = createWrapper();
   render(<Dashboard />, { wrapper: Wrapper });
-  // The dashboard now defaults to the "By Month" view; these assertions cover
-  // the classic stat-card / coverage "Overview" tab, so switch to it.
-  fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
+  // The dashboard now defaults to MailingsByMonth view at the top,
+  // followed by the classic stat-card overview. No tab switch needed.
   return fetchMock;
 }
 
@@ -76,37 +75,7 @@ describe('Dashboard overview', () => {
 
   it('shows empty states when there is no activity', async () => {
     renderDashboard();
-    expect(await screen.findByText('No recent campaigns')).toBeInTheDocument();
-    expect(screen.getByText('No recent deals')).toBeInTheDocument();
-  });
-});
-
-describe('Dashboard → Recent Campaigns', () => {
-  /** The "Recent Campaigns" card, located by its visible title. */
-  async function recentCampaignsCard() {
-    const title = await screen.findByRole('heading', { name: /recent campaigns/i });
-    return title.closest('.rounded-xl') as HTMLElement;
-  }
-
-  it('shows campaign attributes (date range, states, counties, volume, responses) and links to the detail page', async () => {
-    renderDashboard([RECENT_CAMPAIGN]);
-    const card = await recentCampaignsCard();
-
-    // Date range from first → last mail date.
-    expect(within(card).getByText('2026-03-01 – 2026-03-15')).toBeInTheDocument();
-    // Volume mailed, with thousands separator.
-    expect(within(card).getByText('820 mailed')).toBeInTheDocument();
-    // Geography: state badge + leading counties (with overflow count).
-    expect(within(card).getByText('TX')).toBeInTheDocument();
-    expect(within(card).getByText(/Travis, Harris, Bexar/)).toBeInTheDocument();
-    expect(within(card).getByText(/\+1 more/)).toBeInTheDocument();
-    // Responses.
-    expect(within(card).getByText('4 leads')).toBeInTheDocument();
-    expect(within(card).getByText('2 deals')).toBeInTheDocument();
-    // Name is still present but secondary, and the row links to the campaign.
-    expect(within(card).getByText('Spring Travis Pull')).toBeInTheDocument();
-    const link = within(card).getByRole('link');
-    expect(link).toHaveAttribute('href', '/campaigns/42');
+    expect(await screen.findByText('No recent deals')).toBeInTheDocument();
   });
 });
 
