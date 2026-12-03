@@ -38,6 +38,18 @@ export function useMailVolumeByMonth() {
   });
 }
 
+// Annual Overview analytics. Pass a specific year (e.g. 2026) to scope the
+// response to that calendar year, or omit it (or pass 'all') for every year.
+export function useDashboardYearly(year?: number | string) {
+  const scoped = year !== undefined && year !== null && String(year) !== 'all';
+  const query = scoped ? `?year=${encodeURIComponent(String(year))}` : '?years=all';
+  return useQuery({
+    queryKey: ['dashboard', 'yearly', scoped ? Number(year) : 'all'],
+    queryFn: () =>
+      fetchJson<{ success: boolean; data: YearlyOverview }>(`${API_BASE}/dashboard/yearly${query}`),
+  });
+}
+
 // ─── Properties ──────────────────────────────────────────────
 export function useProperties(params?: { page?: number; limit?: number; state?: string; county?: string; apn?: string; sortBy?: string; sortOrder?: string }) {
   const query = new URLSearchParams();
@@ -588,6 +600,40 @@ export interface DealStats {
 export interface MailVolumeByMonth {
   month: string;
   count: number;
+}
+
+// ─── Annual Overview ─────────────────────────────────────────
+export interface YearlyTotal {
+  year: number;
+  mailingsCount: number;
+  leadsCount: number;
+  dealsCount: number;
+  // "Cost" is the mailing offer dollar figure: offers summed over the year
+  // divided by mailings / deals respectively. 0 when the denominator is 0.
+  avgCostPerMailing: number;
+  avgCostPerDeal: number;
+  campaignCount: number;
+}
+
+export interface YearlyStateBreakdown {
+  year: number;
+  state: string;
+  mailingsCount: number;
+  leadsCount: number;
+  dealsCount: number;
+}
+
+export interface YearlyCountyBreakdown {
+  year: number;
+  state: string;
+  county: string;
+  mailingsCount: number;
+}
+
+export interface YearlyOverview {
+  yearlyTotals: YearlyTotal[];
+  stateBreakdown: YearlyStateBreakdown[];
+  countyBreakdown: YearlyCountyBreakdown[];
 }
 
 

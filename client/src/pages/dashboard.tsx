@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card.
 import { Badge } from '../components/ui/Badge.tsx';
 import { DataTable, ColumnDef } from '../components/ui/DataTable.tsx';
 import { MailingsByMonth } from '../components/MailingsByMonth.tsx';
+import { AnnualOverview } from '../components/AnnualOverview.tsx';
 import {
   useDashboardStats,
   useMailingStatsByState,
@@ -55,7 +56,10 @@ const HIT_TYPE_ICONS: Record<string, typeof Phone> = {
   other: HelpCircle,
 };
 
+type DashboardTab = 'overview' | 'annual';
+
 export function Dashboard() {
+  const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
   const [coverageState, setCoverageState] = useState('');
   const [dealsSortDesc, setDealsSortDesc] = useState(true);
 
@@ -170,8 +174,40 @@ export function Dashboard() {
         <p className="text-gray-600 mt-1">Overview of your mailing list operations</p>
       </div>
 
-      {/* Mailings by Month — chronological campaign overview (primary view) */}
-      <MailingsByMonth />
+      {/* Tab bar: the default "Overview" tab keeps the existing dashboard
+          (Mailings by Month + stat cards); "Annual Overview" adds year-based
+          analytics. The annual tab mounts lazily so its endpoint is only hit
+          once selected. */}
+      <div className="border-b border-gray-200">
+        <nav className="flex gap-6" role="tablist" aria-label="Dashboard views">
+          {([
+            { id: 'overview', label: 'Overview' },
+            { id: 'annual', label: 'Annual Overview' },
+          ] as const).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`-mb-px border-b-2 px-1 py-2.5 text-sm font-medium transition-colors ${
+                activeTab === tab.id
+                  ? 'border-blue-600 text-blue-600'
+                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      {activeTab === 'annual' && <AnnualOverview />}
+
+      {activeTab === 'overview' && (
+        <div className="space-y-6">
+          {/* Mailings by Month — chronological campaign overview (primary view) */}
+          <MailingsByMonth />
 
       {statsLoading ? (
         <div className="flex items-center justify-center py-12">
@@ -518,6 +554,8 @@ export function Dashboard() {
             </Card>
           </div>
         </>
+      )}
+        </div>
       )}
     </div>
   );

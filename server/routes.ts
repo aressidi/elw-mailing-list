@@ -2996,4 +2996,208 @@ router.get('/dashboard/stats', async (req, res) => {
   }
 });
 
+// GET /api/dashboard/yearly?year=YYYY | ?years=all  (default: all years)
+// Annual-overview analytics. Everything is aggregated in SQL via
+// date_trunc('year', COALESCE(mail_date, created_at)) for mailings and the
+// analogous COALESCE(hit_date, created_at) for deals, each truncated at UTC so
+// the year a row lands in is deterministic regardless of the server timezone.
+//
+// Returns three shaped collections (all years ascending):
+//   yearlyTotals    — one row per year: {year, mailingsCount, leadsCount,
+//                     dealsCount, avgCostPerMailing, avgCostPerDeal, campaignCount}
+//   stateBreakdown  — one row per (year, state): {year, state, mailingsCount,
+//                     leadsCount, dealsCount}
+//   countyBreakdown — one row per (year, state, county): {year, state, county,
+//                     mailingsCount}
+//
+// "Cost" is the mailing offer_price (the only dollar figure the model tracks):
+//   avgCostPerMailing = SUM(offer_price) / mailingsCount   (0 when no mailings)
+//   avgCostPerDeal    = SUM(offer_price) / dealsCount       (0 when no deals)
+// Leads are deals with is_lead; dealsCount counts every deal (response) row,
+// mirroring the dashboard overview's totalLeads / totalDeals semantics.
+// State/county come from the linked property; property-less rows fall under
+// "Unknown". County spellings are canonicalized (so "Benton" / "Benton County"
+// merge) exactly as /mailings/by-county does.
+//
+// ?year=YYYY restricts to that single calendar year; ?years=all (or neither)
+// returns every year. A non-integer year is a 400.
+router.get('/dashboard/yearly', async (req, res) => {
+  try {
+    const yearsParam = typeof req.query.years === 'string' ? req.query.years.trim().toLowerCase() : '';
+    const yearRaw = typeof req.query.year === 'string' ? req.query.year.trim() : '';
+
+    let year: number | null = null;
+    if (yearsParam !== 'all' && yearRaw !== '') {
+      if (!/^\d{1,4}$/.test(yearRaw)) {
+        return res.status(400).json(errorResponse('Invalid year parameter', 400));
+      }
+      year = parseInt(yearRaw, 10);
+    }
+
+    // Shared year expressions (UTC-truncated), reused across every aggregate so
+    // a given mailing/deal always lands in the same calendar year everywhere.
+    const mailYear = sql`EXTRACT(YEAR FROM date_trunc('year', (COALESCE(m.mail_date, m.created_at) AT TIME ZONE 'UTC')))::int`;
+    const dealYear = sql`EXTRACT(YEAR FROM date_trunc('year', (COALESCE(d.hit_date, d.created_at) AT TIME ZONE 'UTC')))::int`;
+    const mailYearFilter = year !== null
+      ? sql`AND EXTRACT(YEAR FROM (COALESCE(m.mail_date, m.created_at) AT TIME ZONE 'UTC'))::int = ${year}`
+      : sql``;
+    const dealYearFilter = year !== null
+      ? sql`AND EXTRACT(YEAR FROM (COALESCE(d.hit_date, d.created_at) AT TIME ZONE 'UTC'))::int = ${year}`
+      : sql``;
+
+    const [mailByYear, dealByYear, mailByState, dealByState, mailByCounty] = await Promise.all([
+      db.execute<{ year: number; mailings_count: number; offers_sum: number; campaign_count: number }>(sql`
+        SELECT ${mailYear} AS year,
+               COUNT(m.id)::int AS mailings_count,
+               COALESCE(SUM(m.offer_price::numeric), 0)::float AS offers_sum,
+               COUNT(DISTINCT m.campaign_id)::int AS campaign_count
+        FROM mailings m
+        WHERE COALESCE(m.mail_date, m.created_at) IS NOT NULL ${mailYearFilter}
+        GROUP BY 1
+      `),
+      db.execute<{ year: number; deals_count: number; leads_count: number }>(sql`
+        SELECT ${dealYear} AS year,
+               COUNT(d.id)::int AS deals_count,
+               COUNT(d.id) FILTER (WHERE d.is_lead)::int AS leads_count
+        FROM deals d
+        WHERE COALESCE(d.hit_date, d.created_at) IS NOT NULL ${dealYearFilter}
+        GROUP BY 1
+      `),
+      db.execute<{ year: number; state: string; mailings_count: number }>(sql`
+        SELECT ${mailYear} AS year,
+               COALESCE(NULLIF(TRIM(p.state), ''), 'Unknown') AS state,
+               COUNT(m.id)::int AS mailings_count
+        FROM mailings m
+        LEFT JOIN properties p ON p.id = m.property_id
+        WHERE COALESCE(m.mail_date, m.created_at) IS NOT NULL ${mailYearFilter}
+        GROUP BY 1, 2
+      `),
+      db.execute<{ year: number; state: string; deals_count: number; leads_count: number }>(sql`
+        SELECT ${dealYear} AS year,
+               COALESCE(NULLIF(TRIM(p.state), ''), 'Unknown') AS state,
+               COUNT(d.id)::int AS deals_count,
+               COUNT(d.id) FILTER (WHERE d.is_lead)::int AS leads_count
+        FROM deals d
+        LEFT JOIN properties p ON p.id = d.property_id
+        WHERE COALESCE(d.hit_date, d.created_at) IS NOT NULL ${dealYearFilter}
+        GROUP BY 1, 2
+      `),
+      db.execute<{ year: number; state: string; county: string; mailings_count: number }>(sql`
+        SELECT ${mailYear} AS year,
+               COALESCE(NULLIF(TRIM(p.state), ''), 'Unknown') AS state,
+               COALESCE(NULLIF(TRIM(p.county), ''), 'Unknown') AS county,
+               COUNT(m.id)::int AS mailings_count
+        FROM mailings m
+        LEFT JOIN properties p ON p.id = m.property_id
+        WHERE COALESCE(m.mail_date, m.created_at) IS NOT NULL ${mailYearFilter}
+        GROUP BY 1, 2, 3
+      `),
+    ]);
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+
+    // ── yearlyTotals: merge the per-year mailing and deal aggregates ──
+    interface YearAgg {
+      year: number;
+      mailingsCount: number;
+      leadsCount: number;
+      dealsCount: number;
+      offersSum: number;
+      campaignCount: number;
+    }
+    const yearMap = new Map<number, YearAgg>();
+    const yearBucket = (y: number): YearAgg => {
+      let b = yearMap.get(y);
+      if (!b) {
+        b = { year: y, mailingsCount: 0, leadsCount: 0, dealsCount: 0, offersSum: 0, campaignCount: 0 };
+        yearMap.set(y, b);
+      }
+      return b;
+    };
+    for (const r of mailByYear.rows) {
+      const b = yearBucket(Number(r.year));
+      b.mailingsCount = Number(r.mailings_count);
+      b.offersSum = Number(r.offers_sum);
+      b.campaignCount = Number(r.campaign_count);
+    }
+    for (const r of dealByYear.rows) {
+      const b = yearBucket(Number(r.year));
+      b.dealsCount = Number(r.deals_count);
+      b.leadsCount = Number(r.leads_count);
+    }
+    const yearlyTotals = Array.from(yearMap.values())
+      .sort((a, b) => a.year - b.year)
+      .map((b) => ({
+        year: b.year,
+        mailingsCount: b.mailingsCount,
+        leadsCount: b.leadsCount,
+        dealsCount: b.dealsCount,
+        avgCostPerMailing: b.mailingsCount > 0 ? round2(b.offersSum / b.mailingsCount) : 0,
+        avgCostPerDeal: b.dealsCount > 0 ? round2(b.offersSum / b.dealsCount) : 0,
+        campaignCount: b.campaignCount,
+      }));
+
+    // ── stateBreakdown: merge per-(year,state) mailings with deals ──
+    interface StateAgg {
+      year: number;
+      state: string;
+      mailingsCount: number;
+      leadsCount: number;
+      dealsCount: number;
+    }
+    const stateMap = new Map<string, StateAgg>();
+    const stateBucket = (y: number, state: string): StateAgg => {
+      const key = `${y}\u0000${state}`;
+      let b = stateMap.get(key);
+      if (!b) {
+        b = { year: y, state, mailingsCount: 0, leadsCount: 0, dealsCount: 0 };
+        stateMap.set(key, b);
+      }
+      return b;
+    };
+    for (const r of mailByState.rows) {
+      stateBucket(Number(r.year), r.state).mailingsCount += Number(r.mailings_count);
+    }
+    for (const r of dealByState.rows) {
+      const b = stateBucket(Number(r.year), r.state);
+      b.dealsCount += Number(r.deals_count);
+      b.leadsCount += Number(r.leads_count);
+    }
+    const stateBreakdown = Array.from(stateMap.values()).sort(
+      (a, b) => a.year - b.year || b.mailingsCount - a.mailingsCount || a.state.localeCompare(b.state)
+    );
+
+    // ── countyBreakdown: canonicalize county spellings, then merge ──
+    interface CountyAgg {
+      year: number;
+      state: string;
+      county: string;
+      mailingsCount: number;
+    }
+    const countyMap = new Map<string, CountyAgg>();
+    for (const r of mailByCounty.rows) {
+      const county = r.county === 'Unknown' ? 'Unknown' : (canonicalCounty(r.county) || 'Unknown');
+      const key = `${Number(r.year)}\u0000${r.state}\u0000${county}`;
+      let b = countyMap.get(key);
+      if (!b) {
+        b = { year: Number(r.year), state: r.state, county, mailingsCount: 0 };
+        countyMap.set(key, b);
+      }
+      b.mailingsCount += Number(r.mailings_count);
+    }
+    const countyBreakdown = Array.from(countyMap.values()).sort(
+      (a, b) =>
+        a.year - b.year ||
+        a.state.localeCompare(b.state) ||
+        b.mailingsCount - a.mailingsCount ||
+        a.county.localeCompare(b.county)
+    );
+
+    res.json(successResponse({ yearlyTotals, stateBreakdown, countyBreakdown }));
+  } catch (error) {
+    console.error('Error fetching yearly dashboard analytics:', error);
+    res.status(500).json(errorResponse('Failed to fetch yearly dashboard analytics'));
+  }
+});
+
 export default router;
